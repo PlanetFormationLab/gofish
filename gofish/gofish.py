@@ -1437,9 +1437,12 @@ class imagecube(object):
                 y_arr_tmp += [y_arr[idx]]
                 dy_arr_tmp += [dy_arr[idx]]
 
-        x_arr = np.squeeze(x_arr_tmp)
-        y_arr = np.squeeze(y_arr_tmp)
-        dy_arr = np.squeeze(dy_arr_tmp)
+        # Use 2D arrays, ``(nrad, nchan)``, rather than squeezing, so that a
+        # single radial bin keeps its leading axis.
+
+        x_arr = np.array(x_arr_tmp, dtype=float)
+        y_arr = np.array(y_arr_tmp, dtype=float)
+        dy_arr = np.array(dy_arr_tmp, dtype=float)
 
         # Return the data to it's saved state (i.e. removing the masked NaNs).
 
@@ -1461,13 +1464,14 @@ class imagecube(object):
         # take into account both the user-provided mask and any PA ranges set
         # by the user.
 
-        N = np.squeeze(npix_arr) * self.dpix**2 / self.beamarea_arcsec
+        N = np.atleast_1d(np.squeeze(npix_arr)) * self.dpix**2
+        N /= self.beamarea_arcsec
 
         # Note here we don't want to remove any NaNs such that they're not
         # included in the averaging process.
 
-        spectra = np.squeeze(y_arr)
-        scatter = np.squeeze(dy_arr)
+        spectra = np.array(y_arr, dtype=float)
+        scatter = np.array(dy_arr, dtype=float)
 
         # Replace scatter with empirical uncertainties if requested.
         # Note that this is just a single value for each spectrum and so we
@@ -1477,7 +1481,7 @@ class imagecube(object):
 
         if empirical_uncertainty:
             scatter = [imagecube.estimate_uncertainty(y) for y in spectra]
-            scatter = np.squeeze(scatter)[:, None] * np.ones(spectra.shape)
+            scatter = np.array(scatter)[:, None] * np.ones(spectra.shape)
         else:
             scatter /= np.sqrt(N)[:, None]
 
@@ -1734,7 +1738,7 @@ class imagecube(object):
             for s_tmp in spectra:
                 mask = np.isfinite(s_tmp)
                 profile += [_trapz(s_tmp[mask], v_tmp[mask])]
-            profile = np.squeeze(profile)
+            profile = np.array(profile, dtype=float)
         else:
             profile = np.nanmax(spectra, axis=1)
 
@@ -1750,7 +1754,7 @@ class imagecube(object):
             sigma = np.nansum(sigma**2, axis=1)**0.5
         else:
             sigma = [s[i] for s, i in zip(scatter, np.argmax(spectra, axis=1))]
-            sigma = np.squeeze(sigma)
+            sigma = np.array(sigma, dtype=float)
 
         # Check the shapes of the arrays and return.
 
