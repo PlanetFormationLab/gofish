@@ -178,7 +178,9 @@ class imagecube(object):
                 data as a fraction of the channel spacing. Defaults to ``1.0``.
             vrad_func (Optional[callable]): Define any radial velocity component
                 here. Must return a radial velocity in [m/s] for a given radial
-                position in [arcsec].
+                position in [arcsec]. Positive values are outflow (away from
+                the disk center, blueshifting the near side of the disk) for
+                either sign of ``inc``.
 
         Returns:
             The velocity axis of the spectrum, ``velax``, in [m/s], the
@@ -871,7 +873,9 @@ class imagecube(object):
                 ``False``, any empty masks will raise a ``ValueError``.
             vrad_func (Optional[callable]): Define any radial velocity component
                 here. Must return a radial velocity in [m/s] for a given radial
-                position in [arcsec].
+                position in [arcsec]. Positive values are outflow (away from
+                the disk center, blueshifting the near side of the disk) for
+                either sign of ``inc``.
 
         Returns:
             The velocity axis of the spectrum, ``velax``, in [m/s], the
@@ -1243,6 +1247,11 @@ class imagecube(object):
             empirical_uncertainty (Optional[bool]): Whether to calculate the
                 uncertainty on the spectra empirically (``True``) or using the
                 statistical uncertainties.
+            vrad_func (Optional[callable]): Define any radial velocity component
+                here. Must return a radial velocity in [m/s] for a given radial
+                position in [arcsec]. Positive values are outflow (away from
+                the disk center, blueshifting the near side of the disk) for
+                either sign of ``inc``.
             statistic (Optional[str]): Statistic used to combine the shifted
                 pixels in each velocity bin when stacking, either ``'mean'``
                 (default) or ``'median'``.
@@ -1428,9 +1437,12 @@ class imagecube(object):
                 y_arr_tmp += [y_arr[idx]]
                 dy_arr_tmp += [dy_arr[idx]]
 
-        x_arr = np.squeeze(x_arr_tmp)
-        y_arr = np.squeeze(y_arr_tmp)
-        dy_arr = np.squeeze(dy_arr_tmp)
+        # Use 2D arrays, ``(nrad, nchan)``, rather than squeezing, so that a
+        # single radial bin keeps its leading axis.
+
+        x_arr = np.array(x_arr_tmp, dtype=float)
+        y_arr = np.array(y_arr_tmp, dtype=float)
+        dy_arr = np.array(dy_arr_tmp, dtype=float)
 
         # Return the data to it's saved state (i.e. removing the masked NaNs).
 
@@ -1452,13 +1464,14 @@ class imagecube(object):
         # take into account both the user-provided mask and any PA ranges set
         # by the user.
 
-        N = np.squeeze(npix_arr) * self.dpix**2 / self.beamarea_arcsec
+        N = np.atleast_1d(np.squeeze(npix_arr)) * self.dpix**2
+        N /= self.beamarea_arcsec
 
         # Note here we don't want to remove any NaNs such that they're not
         # included in the averaging process.
 
-        spectra = np.squeeze(y_arr)
-        scatter = np.squeeze(dy_arr)
+        spectra = np.array(y_arr, dtype=float)
+        scatter = np.array(dy_arr, dtype=float)
 
         # Replace scatter with empirical uncertainties if requested.
         # Note that this is just a single value for each spectrum and so we
@@ -1468,7 +1481,7 @@ class imagecube(object):
 
         if empirical_uncertainty:
             scatter = [imagecube.estimate_uncertainty(y) for y in spectra]
-            scatter = np.squeeze(scatter)[:, None] * np.ones(spectra.shape)
+            scatter = np.array(scatter)[:, None] * np.ones(spectra.shape)
         else:
             scatter /= np.sqrt(N)[:, None]
 
@@ -1725,7 +1738,7 @@ class imagecube(object):
             for s_tmp in spectra:
                 mask = np.isfinite(s_tmp)
                 profile += [_trapz(s_tmp[mask], v_tmp[mask])]
-            profile = np.squeeze(profile)
+            profile = np.array(profile, dtype=float)
         else:
             profile = np.nanmax(spectra, axis=1)
 
@@ -1741,7 +1754,7 @@ class imagecube(object):
             sigma = np.nansum(sigma**2, axis=1)**0.5
         else:
             sigma = [s[i] for s, i in zip(scatter, np.argmax(spectra, axis=1))]
-            sigma = np.squeeze(sigma)
+            sigma = np.array(sigma, dtype=float)
 
         # Check the shapes of the arrays and return.
 
@@ -2467,7 +2480,8 @@ class imagecube(object):
                 tvals, dvals = tvals[::sampling], dvals[::sampling]
 
         # Return the annulus.
-        annulus_kwargs = {} if annulus_kwargs is None else annulus_kwargs
+        annulus_kwargs = {} if annulus_kwargs is None else dict(annulus_kwargs)
+        annulus_kwargs.setdefault('inc', inc)
         return annulus(spectra=dvals, theta=tvals, velax=self.velax,
                        **annulus_kwargs)
 
@@ -3302,6 +3316,7 @@ class imagecube(object):
             self.channels = np.arange(self.velax.size)
         except AttributeError:
             self.channels = [0]
+        self.nchan = len(self.channels)
 
         # Check that the data is saved such that increasing indices in x are
         # decreasing in offset counter to the yaxis.
@@ -3431,7 +3446,10 @@ class imagecube(object):
             else:
                 a_del = 1.0 * self._user_pixel_scale
             a_pix = a_len / 2.0 + 0.5
-        axis = 3600.0 * a_del * (np.arange(a_len) - 0.5 * (a_len - 1.0))
+        # Offsets are relative to the reference pixel (CRPIX, 1-based), which
+        # is the phase centre for interferometric images. For even-sized CASA
+        # images this is pixel N/2 + 1, not the geometric centre of the image.
+        axis = 3600.0 * a_del * (np.arange(a_len) - (a_pix - 1.0))
         return axis
 
     def _readrestfreq(self):
@@ -4308,6 +4326,205 @@ class imagecube(object):
 
         if return_fig:
             return fig
+
+    def grid_polar(self, x0=0.0, y0=0.0, inc=0.0, PA=0.0, z0=None, psi=None,
+                   r_cavity=None, r_taper=None, q_taper=None, z_func=None,
+                   shadowed=False, rvals=None, pvals=None, r_min=0.0,
+                   r_max=None, dr=None, dphi=1.0, method='nearest',
+                   data=None, mask_uncovered=True):
+        r"""
+        Deproject a 2D image into disk-frame coordinates and interpolate it
+        onto a regular polar grid of radius and polar angle,
+        :math:`(r, \phi)`, using ``scipy.interpolate.griddata``. The polar
+        angle is measured in the disk frame from the red-shifted major axis,
+        the same convention as ``PA_min`` and ``PA_max`` in ``get_mask``.
+
+        Args:
+            x0 (Optional[float]): Source right ascension offset [arcsec].
+            y0 (Optional[float]): Source declination offset [arcsec].
+            inc (Optional[float]): Source inclination [deg].
+            PA (Optional[float]): Source position angle [deg]. Measured
+                between north and the red-shifted semi-major axis in an
+                easterly direction.
+            z0 (Optional[float]): Aspect ratio at 1" for the emission surface.
+                To get the far side of the disk, make this number negative.
+            psi (Optional[float]): Flaring angle for the emission surface.
+            r_cavity (Optional[float]): Edge of the inner cavity for the
+                emission surface in [arcsec].
+            r_taper (Optional[float]): Characteristic radius in [arcsec] of the
+                exponential taper to the emission surface.
+            q_taper (Optional[float]): Exponent of the exponential taper of the
+                emission surface.
+            z_func (Optional[function]): A function which provides
+                :math:`z(r)`. Note that no checking will occur to make sure
+                this is a valid function.
+            shadowed (Optional[bool]): If ``True``, use the slower, but more
+                robust method for deprojecting pixel values.
+            rvals (Optional[array]): Radial grid points in [arcsec]. If
+                provided, ``r_min``, ``r_max`` and ``dr`` are ignored.
+            pvals (Optional[array]): Polar angle grid points in [deg]. If
+                provided, ``dphi`` is ignored.
+            r_min (Optional[float]): Minimum radius of the grid in [arcsec].
+            r_max (Optional[float]): Maximum radius of the grid in [arcsec].
+                Defaults to the distance from ``(x0, y0)`` to the nearest
+                image edge.
+            dr (Optional[float]): Radial spacing of the grid in [arcsec].
+                Defaults to the pixel size.
+            dphi (Optional[float]): Azimuthal spacing of the grid in [deg].
+                The default grid spans -180 to 180 [deg] with points at the
+                centers of ``dphi`` wide bins.
+            method (Optional[str]): Interpolation method for ``griddata``,
+                either ``'nearest'``, ``'linear'`` or ``'cubic'``.
+            data (Optional[array]): A 2D array matching the spatial shape of
+                the cube to grid instead of the attached data, e.g., a moment
+                map or a residual image. Required if the attached data is 3D.
+            mask_uncovered (Optional[bool]): If ``True``, set grid points
+                beyond the extent of the image to NaN. Without this,
+                ``method='nearest'`` will extrapolate into these regions.
+
+        Returns:
+            ``rvals`` in [arcsec], ``pvals`` in [deg] and the gridded data
+            with shape ``(rvals.size, pvals.size)``.
+        """
+        from scipy.interpolate import griddata
+
+        # Select the data to grid.
+
+        data = self.data if data is None else np.squeeze(data)
+        if data.ndim != 2:
+            raise ValueError("`grid_polar` only works with 2D data. For a " +
+                             "3D cube, provide a 2D image with `data`.")
+        if data.shape != (self.yaxis.size, self.xaxis.size):
+            raise ValueError("`data` must match the spatial shape of the " +
+                             "cube.")
+
+        # Define the polar grid.
+
+        if rvals is None:
+            if r_max is None:
+                r_max = min(abs(self.xaxis[0] - x0), abs(self.xaxis[-1] - x0),
+                            abs(self.yaxis[0] - y0), abs(self.yaxis[-1] - y0))
+            dr = self.dpix if dr is None else dr
+            rvals = np.arange(r_min, r_max + 0.5 * dr, dr)
+        rvals = np.atleast_1d(rvals).astype(float)
+        if pvals is None:
+            pvals = np.arange(-180.0, 180.0, dphi) + 0.5 * dphi
+        pvals = np.atleast_1d(pvals).astype(float)
+
+        # Deproject the pixel coordinates.
+
+        rpix, tpix = self.disk_coords(x0=x0, y0=y0, inc=inc, PA=PA, z0=z0,
+                                      psi=psi, r_cavity=r_cavity,
+                                      r_taper=r_taper, q_taper=q_taper,
+                                      z_func=z_func, shadowed=shadowed)[:2]
+        rpix, tpix, dpix = rpix.flatten(), tpix.flatten(), data.flatten()
+
+        # Only use finite pixels in (or just beyond) the radial range.
+
+        keep = np.isfinite(rpix) & np.isfinite(tpix) & np.isfinite(dpix)
+        keep &= rpix <= rvals.max() + 2.0 * self.dpix
+        rpix, tpix, dpix = rpix[keep], tpix[keep], dpix[keep]
+        if rpix.size == 0:
+            raise ValueError("No valid pixels within the requested grid.")
+
+        # Pad the data across the +/- pi boundary to avoid edge effects.
+
+        dp = np.diff(pvals).max() if pvals.size > 1 else 0.0
+        pad = np.radians(max(5.0, 2.0 * dp))
+        lo, hi = tpix < -np.pi + pad, tpix > np.pi - pad
+        rpad = np.concatenate([rpix, rpix[lo], rpix[hi]])
+        tpad = np.concatenate([tpix, tpix[lo] + 2.0 * np.pi,
+                               tpix[hi] - 2.0 * np.pi])
+        dpad = np.concatenate([dpix, dpix[lo], dpix[hi]])
+
+        # Interpolate onto the grid. Note that this is done in (phi, r) space
+        # so distances are not isotropic: 'nearest' or 'linear' will
+        # preferentially use azimuthal neighbours at small radii.
+
+        pgrid, rgrid = np.meshgrid(np.radians(pvals), rvals)
+        polar = griddata((tpad, rpad), dpad, (pgrid, rgrid), method=method)
+
+        # Points outside the convex hull of the pixels, e.g., r ~ 0 where
+        # there are no pixels, are filled with the nearest neighbour.
+
+        if method != 'nearest' and np.any(np.isnan(polar)):
+            nearest = griddata((tpad, rpad), dpad, (pgrid, rgrid),
+                               method='nearest')
+            polar = np.where(np.isnan(polar), nearest, polar)
+
+        # Mask regions not covered by the image, defined as beyond the
+        # largest deprojected radius found in each azimuthal bin.
+
+        if mask_uncovered:
+            hw = 0.5 * np.gradient(pvals) if pvals.size > 1 else [180.0]
+            pedges = np.radians(np.append(pvals - hw, pvals[-1] + hw[-1]))
+            pidx = np.digitize(tpix, pedges) - 1
+            valid = (pidx >= 0) & (pidx < pvals.size)
+            rcover = np.full(pvals.size, -np.inf)
+            np.maximum.at(rcover, pidx[valid], rpix[valid])
+            polar = np.where(rgrid <= rcover[None, :], polar, np.nan)
+
+        return rvals, pvals, polar
+
+    def plot_polar(self, polar=None, ax=None, imshow_kwargs=None,
+                   colorbar=True, cbar_label=None, return_fig=False,
+                   **grid_kwargs):
+        """
+        Plot a 2D image deprojected onto a polar grid of radius and polar
+        angle. Either provide the output of ``grid_polar`` via ``polar``, or
+        provide the arguments for ``grid_polar`` as keyword arguments, e.g.,
+
+        .. code-block:: python
+
+            cube.plot_polar(inc=16.1, PA=62.9, r_max=1.5)
+
+        Args:
+            polar (Optional[tuple]): The ``(rvals, pvals, data)`` tuple
+                returned by ``grid_polar``. If not provided, ``grid_polar`` is
+                called with ``grid_kwargs``.
+            ax (Optional[matplotlib axis instance]): Axis to plot onto.
+            imshow_kwargs (Optional[dict]): Kwargs to pass to ``imshow``.
+            colorbar (Optional[bool]): Whether to add a colorbar.
+            cbar_label (Optional[str]): Label for the colorbar. Defaults to
+                the brightness unit of the cube.
+            return_fig (Optional[bool]): If ``True``, return the figure rather
+                than the axis.
+            **grid_kwargs: Keyword arguments passed to ``grid_polar``.
+
+        Returns:
+            The ``ax`` instance, or the figure if ``return_fig=True``.
+        """
+        if polar is None:
+            polar = self.grid_polar(**grid_kwargs)
+        elif grid_kwargs:
+            raise ValueError("Provide either `polar` or the arguments for " +
+                             "`grid_polar`, not both.")
+        rvals, pvals, data = polar
+
+        if ax is None:
+            fig, ax = plt.subplots()
+        else:
+            fig = ax.figure
+
+        # Extent based on the cell edges, assuming regular spacing.
+
+        dr = np.diff(rvals).mean() if rvals.size > 1 else self.dpix
+        dp = np.diff(pvals).mean() if pvals.size > 1 else 1.0
+        kw = {} if imshow_kwargs is None else dict(imshow_kwargs)
+        kw['origin'] = 'lower'
+        kw['extent'] = [pvals[0] - 0.5 * dp, pvals[-1] + 0.5 * dp,
+                        rvals[0] - 0.5 * dr, rvals[-1] + 0.5 * dr]
+        kw['aspect'] = kw.get('aspect', 'auto')
+        im = ax.imshow(data, **kw)
+
+        if colorbar:
+            cb = plt.colorbar(im, ax=ax, pad=0.02)
+            label = self.bunit if cbar_label is None else cbar_label
+            cb.set_label(label, rotation=270, labelpad=13)
+
+        ax.set_xlabel(r'Polar Angle, $\phi$ (deg)')
+        ax.set_ylabel('Radius (arcsec)')
+        return fig if return_fig else ax
 
     def plot_maximum(self, ax=None, imshow_kwargs=None):
         """

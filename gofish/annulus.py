@@ -34,10 +34,21 @@ class annulus(object):
         sort_spectra (optional[bool]): Sorted the spectra into increasing
             ``theta``.
         suppress_warnings (optional[bool]): If ``True``, suppress all warnings.
+        inc (optional[float]): Inclination of the disk in [deg]. Only the sign
+            is used: ``theta`` always increases anti-clockwise on the sky, but
+            the near side of the disk is at ``theta = +90`` [deg] for
+            ``inc > 0`` and at ``theta = -90`` [deg] for ``inc < 0``. This is
+            needed for positive radial velocities to describe outflow for
+            either sign of the inclination. If not given, ``inc > 0`` is
+            assumed.
     """
 
     def __init__(self, spectra, theta, velax, remove_empty=True,
-                 sort_spectra=True, suppress_warnings=True):
+                 sort_spectra=True, suppress_warnings=True, inc=None):
+
+        # Sign of the inclination, used to project radial velocities.
+        self.inc = inc
+        self.inc_sign = -1.0 if (inc is not None and inc < 0.0) else 1.0
 
         # Suppress warnings.
         if suppress_warnings:
@@ -721,7 +732,9 @@ class annulus(object):
         """
         Calculate the line of sight velocity for each spectrum given the
         rotational and radial velocities at the attached polar angles. Here
-        positive `vrad` values are away from the disk center.
+        positive `vrad` values are away from the disk center, i.e., they
+        blueshift the near side of the disk, for either sign of the
+        inclination (see ``inc`` in the class docstring).
 
         Args:
             vrot (float): Projected rotation velocity in [m/s].
@@ -731,7 +744,7 @@ class annulus(object):
             Array of projected line of sight velocities at each polar angle.
         """
         _vrot = vrot * np.cos(self.theta)
-        _vrad = -vrad * np.sin(self.theta)
+        _vrad = -self.inc_sign * vrad * np.sin(self.theta)
         return _vrot + _vrad
 
     def _deprojected_spectra(self, vrot, vrad=0.0):
@@ -979,15 +992,19 @@ class annulus(object):
         vrot -= vpeaks[abs(self.theta - np.pi).argmin()]
         vrot *= 0.5
 
+        # The line of sight velocity at theta = +/-90 deg is -/+ inc_sign *
+        # vrad (see ``calc_vlos``), so convert the sine amplitude to vrad.
         vrad = vpeaks[abs(self.theta - 0.5 * np.pi).argmin()]
         vrad -= vpeaks[abs(self.theta + 0.5 * np.pi).argmin()]
-        vrad *= 0.5
+        vrad *= -0.5 * self.inc_sign
 
         if not fit:
             return vrot, vrad, vlsr
         try:
-            return curve_fit(annulus._dSHO, self.theta, vpeaks,
-                             p0=[vrot, vrad, vlsr], maxfev=10000)[0]
+            A, B, y0 = curve_fit(annulus._dSHO, self.theta, vpeaks,
+                                 p0=[vrot, -self.inc_sign * vrad, vlsr],
+                                 maxfev=10000)[0]
+            return A, -self.inc_sign * B, y0
         except Exception:
             return vrot, vrad, vlsr
 
